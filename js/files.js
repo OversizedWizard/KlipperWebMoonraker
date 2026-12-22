@@ -123,6 +123,10 @@ App.pages.files=(()=>{
   }
 
   function attachDragSource(node,it,full){
+    if(window.matchMedia&&window.matchMedia('(pointer: coarse)').matches){
+      node.draggable=false;
+      return;
+    }
     node.draggable=true;
     node.addEventListener('dragstart',e=>{
       closeContextMenu();
@@ -2072,38 +2076,63 @@ App.pages.printing=(()=>{
         saveLayout();
       });
 
-      // Touch / pointer drag support for tablets & touchscreens
+      // Touch-and-hold (450ms long press) drag support for phones & touchscreens
+      // Normal touch + swipe scrolls the page smoothly without accidentally moving cards
+      let touchStartX = 0;
       let touchStartY = 0;
-      let isTouching = false;
+      let holdTimer = null;
+      let isDragArmed = false;
+
+      const cancelTouchDrag = () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        isDragArmed = false;
+        card.classList.remove('is-dragging');
+        cards.forEach(c => c.classList.remove('drag-over-top', 'drag-over-bottom'));
+      };
+
       handle.addEventListener('touchstart', (e) => {
         if (e.target.closest('.card-collapse-btn') || e.target.closest('button')) return;
         if (e.touches.length !== 1) return;
+        cancelTouchDrag();
+        touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
-        isTouching = true;
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          isDragArmed = true;
+          card.classList.add('is-dragging');
+          if (navigator.vibrate) try { navigator.vibrate(25); } catch (_) {}
+          toast('✋ Drag to move card', 1200);
+        }, 450);
       }, { passive: true });
 
       handle.addEventListener('touchmove', (e) => {
-        if (!isTouching || e.touches.length !== 1) return;
-        const cy = e.touches[0].clientY;
+        if (e.touches.length !== 1) { cancelTouchDrag(); return; }
         const cx = e.touches[0].clientX;
-        if (Math.abs(cy - touchStartY) > 15) {
-          card.classList.add('is-dragging');
-          const target = document.elementFromPoint(cx, cy)?.closest('.print-card');
-          cards.forEach(c => c.classList.remove('drag-over-top', 'drag-over-bottom'));
-          if (target && target !== card) {
-            const rect = target.getBoundingClientRect();
-            if (cy < rect.top + rect.height / 2) {
-              target.classList.add('drag-over-top');
-            } else {
-              target.classList.add('drag-over-bottom');
-            }
+        const cy = e.touches[0].clientY;
+        if (!isDragArmed) {
+          // User is scrolling before long-press completed — cancel hold
+          if (Math.abs(cy - touchStartY) > 10 || Math.abs(cx - touchStartX) > 10) {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          }
+          return;
+        }
+        e.preventDefault();
+        const target = document.elementFromPoint(cx, cy)?.closest('.print-card');
+        cards.forEach(c => c.classList.remove('drag-over-top', 'drag-over-bottom'));
+        if (target && target !== card) {
+          const rect = target.getBoundingClientRect();
+          if (cy < rect.top + rect.height / 2) {
+            target.classList.add('drag-over-top');
+          } else {
+            target.classList.add('drag-over-bottom');
           }
         }
-      }, { passive: true });
+      }, { passive: false });
 
       handle.addEventListener('touchend', (e) => {
-        if (!isTouching) return;
-        isTouching = false;
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        if (!isDragArmed) return;
+        isDragArmed = false;
         card.classList.remove('is-dragging');
         const touch = e.changedTouches[0];
         if (touch) {
@@ -2120,6 +2149,8 @@ App.pages.printing=(()=>{
         }
         cards.forEach(c => c.classList.remove('drag-over-top', 'drag-over-bottom'));
       });
+
+      handle.addEventListener('touchcancel', cancelTouchDrag);
     });
 
     [col1, col2].forEach(col => {

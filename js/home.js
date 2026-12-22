@@ -462,9 +462,77 @@ App.pages.home = (() => {
     };
   });
 
-  /* drag-and-drop & rearrangement */
+  /* drag-and-drop & rearrangement (desktop mouse drag on handle; mobile requires 450ms touch-and-hold) */
   let draggedCard = null;
   Object.values(cardNodes).forEach(card => {
+    card.setAttribute('draggable', 'false');
+    const handle = card.querySelector('.card-head');
+
+    if (handle) {
+      handle.addEventListener('mousedown', e => {
+        if (e.target.closest('button, input, select')) return;
+        card.setAttribute('draggable', 'true');
+      });
+      handle.addEventListener('mouseup', () => {
+        card.setAttribute('draggable', 'false');
+      });
+
+      let tStartX = 0, tStartY = 0, holdTimer = null, armed = false;
+      const cancelHold = () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        armed = false;
+        card.classList.remove('is-dragging');
+        root.querySelectorAll('.hcol').forEach(c => c.classList.remove('drag-over'));
+      };
+
+      handle.addEventListener('touchstart', e => {
+        if (e.target.closest('button, input, select')) return;
+        if (e.touches.length !== 1) return;
+        cancelHold();
+        tStartX = e.touches[0].clientX;
+        tStartY = e.touches[0].clientY;
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          armed = true;
+          card.classList.add('is-dragging');
+          if (navigator.vibrate) try { navigator.vibrate(25); } catch (_) {}
+          toast('✋ Drag to move card', 1200);
+        }, 450);
+      }, { passive: true });
+
+      handle.addEventListener('touchmove', e => {
+        if (e.touches.length !== 1) { cancelHold(); return; }
+        const cx = e.touches[0].clientX, cy = e.touches[0].clientY;
+        if (!armed) {
+          if (Math.abs(cy - tStartY) > 10 || Math.abs(cx - tStartX) > 10) {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          }
+          return;
+        }
+        e.preventDefault();
+        const elAt = document.elementFromPoint(cx, cy);
+        const targetCol = elAt?.closest('.hcol');
+        root.querySelectorAll('.hcol').forEach(c => c.classList.toggle('drag-over', c === targetCol));
+        if (targetCol) {
+          const cardsInCol = Array.from(targetCol.querySelectorAll('.card:not(.is-dragging)'));
+          const afterCard = cardsInCol.find(c => {
+            const box = c.getBoundingClientRect();
+            return cy < box.top + box.height / 2;
+          });
+          if (afterCard) targetCol.insertBefore(card, afterCard);
+          else targetCol.appendChild(card);
+        }
+      }, { passive: false });
+
+      handle.addEventListener('touchend', () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        if (!armed) return;
+        cancelHold();
+        saveLayout();
+      });
+      handle.addEventListener('touchcancel', cancelHold);
+    }
+
     card.addEventListener('dragstart', e => {
       draggedCard = card;
       card.classList.add('is-dragging');
@@ -473,6 +541,7 @@ App.pages.home = (() => {
     });
 
     card.addEventListener('dragend', () => {
+      card.setAttribute('draggable', 'false');
       card.classList.remove('is-dragging');
       draggedCard = null;
       root.querySelectorAll('.hcol').forEach(c => c.classList.remove('drag-over'));
