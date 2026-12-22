@@ -210,9 +210,9 @@ App.pages.files=(()=>{
     activeCtxMenu=menu;
     const rect=menu.getBoundingClientRect();
     let x=e.clientX,y=e.clientY;
-    if(!x&&!y&&e.currentTarget){
+    if((e.type==='click'||(!x&&!y))&&e.currentTarget){
       const br=e.currentTarget.getBoundingClientRect();
-      x=br.right-rect.width;y=br.bottom+4;
+      x=br.right-rect.width;y=br.bottom+6;
     }
     if(x+rect.width>window.innerWidth-8)x=Math.max(8,window.innerWidth-rect.width-8);
     if(y+rect.height>window.innerHeight-8)y=Math.max(8,window.innerHeight-rect.height-8);
@@ -358,7 +358,8 @@ App.pages.files=(()=>{
 
     const is3mf=/\.3mf$/i.test(it.name);
     const card=el(`
-      <div class="fcard" title="Click for details • Right-click for Rename / Move / Delete • Drag onto a folder to move">
+      <div class="fcard" title="Click for details • Right-click or tap ⋮ for Rename / Move / Delete">
+        <button class="fcard-menu-btn" title="File options (Move, Rename, Delete)">⋮</button>
         <div class="fcard-thumb-wrap">
           <div class="fcard-thumb-fallback">${ICON('cube',56)}</div>
           <img class="fcard-img" style="display:none" alt="">
@@ -390,6 +391,7 @@ App.pages.files=(()=>{
       </div>
     `);
 
+    $('.fcard-menu-btn',card).onclick=e=>openContextMenu(e,it,full);
     $('.fc-info',card).onclick=e=>{e.stopPropagation();showDetails(full,it);};
     $('.fc-save',card).onclick=e=>{
       e.stopPropagation();
@@ -460,6 +462,7 @@ App.pages.files=(()=>{
           <span class="mono" style="font-weight:700">${fmtSize(it.size)}</span>
         </div>
         <div class="frow-actions">
+          <button class="btn sm r-file-menu" title="File options (Move, Rename, Delete)" style="font-weight:900;padding:4px 10px">⋮</button>
           <button class="btn sm r-info" title="File details">${ICON('info',16)}</button>
           <button class="btn sm r-save" title="Save / Download G-code to computer">${ICON('download',16)}</button>
           <button class="btn sm r-del" title="Delete file" style="color:#EF4444">${ICON('trash',16)}</button>
@@ -469,6 +472,7 @@ App.pages.files=(()=>{
       </div>
     `);
 
+    $('.r-file-menu',row).onclick=e=>openContextMenu(e,it,full);
     $('.r-info',row).onclick=e=>{e.stopPropagation();showDetails(full,it);};
     $('.r-save',row).onclick=e=>{
       e.stopPropagation();
