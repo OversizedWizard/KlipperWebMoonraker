@@ -1,9 +1,12 @@
 /* Spool page + filament load/unload dialog + Power page */
 const PRESETS_F={PLA:[210,60],'PLA+':[215,60],PETG:[240,75],ABS:[250,100],ASA:[255,105],TPU:[220,50],Nylon:[260,90],PC:[270,110],PVA:[215,60],HIPS:[240,100]};
+const FIL_DENSITY={PLA:1.24,'PLA+':1.24,PETG:1.27,ABS:1.04,ASA:1.07,TPU:1.21,Nylon:1.14,PC:1.20,PVA:1.19,HIPS:1.07};
+const mmToGrams=(mm,type)=>{const d=FIL_DENSITY[type]||1.24;return mm*0.0024053*d;};
+const gramsToMeters=(g,type)=>{const d=FIL_DENSITY[type]||1.24;return g/(2.4053*d);};
 const PALETTE=[['#EF4444','Red'],['#F97316','Orange'],['#F59E0B','Amber'],['#EAB308','Yellow'],['#10B981','Green'],['#06B6D4','Cyan'],['#3B82F6','Blue'],['#8B5CF6','Purple'],['#EC4899','Pink'],['#FFFFFF','White'],['#94A3B8','Silver/Grey'],['#1E293B','Black'],['#78350F','Brown'],['#14B8A6','Teal'],['#6366F1','Indigo'],['#84CC16','Lime']];
 const DEF_SPOOLS={1:{name:'Spool 1',type:'PLA',color:'#3B82F6',nozzle:210,bed:60,weight:1000,cap:1000},2:{name:'Spool 2',type:'PETG',color:'#10B981',nozzle:240,bed:75,weight:1000,cap:1000},3:{name:'Spool 3',type:'ABS',color:'#EF4444',nozzle:250,bed:100,weight:1000,cap:1000},4:{name:'Spool 4',type:'TPU',color:'#F59E0B',nozzle:220,bed:50,weight:1000,cap:1000}};
 App.pages.spool=(()=>{
-  const root=$('#p-spool');let spools=Object.assign({},DEF_SPOOLS,JSON.parse(localStorage.getItem('spools')||'{}'));let slot=1,dist=10,lastFilMm=null;
+  const root=$('#p-spool');let spools=Object.assign({},DEF_SPOOLS,JSON.parse(localStorage.getItem('spools')||'{}'));let slot=1,dist=10,lastFilMm=null,lastPrintState='',sessionDeductedG=0;
   Object.keys(spools).forEach(k=>{if(spools[k].weight===undefined)spools[k].weight=1000;if(!spools[k].cap)spools[k].cap=1000;});
   const save=()=>localStorage.setItem('spools',JSON.stringify(spools));
   App.getActiveSpool=()=>spools[slot]||spools[1];
@@ -53,10 +56,11 @@ App.pages.spool=(()=>{
           <button class="btn sm" data-mt="bed" data-md="5">+5°</button>
         </div>
       </div>
-      <div class="hdr" style="margin:4px 0">REMAINING SPOOL WEIGHT (AUTO-DEDUCTS DURING PRINTS)</div>
+      <div class="hdr" style="margin:4px 0">REMAINING SPOOL WEIGHT (AUTO-DEDUCTS ON PRINT / CANCEL)</div>
       <div class="box row" style="align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px">
         <button class="btn sm" data-wd="-50">-50g</button>
-        <b style="color:#34D399;font-size:15px;min-width:110px;text-align:center">${wCur}g / ${wCap}g</b>
+        <input type="number" id="sm-w-in" min="0" max="5000" step="1" value="${wCur}" style="width:82px;text-align:center;font-weight:900;color:#34D399;font-size:14px;padding:5px 6px;border-radius:7px">
+        <span class="sub" style="font-weight:700">g / ${wCap}g</span>
         <button class="btn sm" data-wd="50">+50g</button>
         <span class="grow"></span>
         ${[[1000,'Full 1kg'],[750,'750g'],[500,'500g'],[250,'250g']].map(([w,l])=>`<button class="btn sm ${wCur===w?'pri':''}" data-wset="${w}">${l}</button>`).join('')}
@@ -65,6 +69,13 @@ App.pages.spool=(()=>{
         <button class="btn pri" id="sm-done" style="padding:8px 22px;font-weight:900">✓ Save & Close</button>
       </div>`;
       $('#sm-x',m).onclick=$('#sm-done',m).onclick=()=>{if(closeModal)closeModal();draw()};
+      const wIn=$('#sm-w-in',m);
+      if(wIn){
+        wIn.onchange=()=>{
+          const v=Math.max(0,Math.min(5000,Math.round(Number(wIn.value)||0)));
+          sp.weight=v;if(v>sp.cap)sp.cap=v;save();renderModal();draw();
+        };
+      }
       m.querySelectorAll('[data-mtype]').forEach(b=>b.onclick=()=>{
         const t=b.dataset.mtype;sp.type=t;sp.nozzle=PRESETS_F[t][0];sp.bed=PRESETS_F[t][1];save();renderModal();draw();
       });
@@ -160,25 +171,150 @@ App.pages.spool=(()=>{
     const man=l=>{const cur=stat().extruder?.temperature||0;if(cur<170){MR.setTemp('extruder',sp.nozzle);$('#sstat').textContent='🔥 Heating nozzle first…'}
       MR.extrude(l,l>0?5:10).then(ok=>$('#sstat').textContent=ok?`✓ ${l>0?'Extrude':'Retract'} ${l}mm complete`:'⚠ Rejected (nozzle too cold?)')};
     $('#sext').onclick=()=>man(dist);$('#sret').onclick=()=>man(-dist);
-    $('#sload').onclick=()=>filamentDialog('load',sp);$('#sunl').onclick=()=>filamentDialog('unload',sp);
+    $('#sload').onclick=()=>promptLoadSpoolWeight(sp);
+    $('#sunl').onclick=()=>filamentDialog('unload',sp,()=>showUnloadRemainingPopup(sp));
   }
+
+  function promptLoadSpoolWeight(sp){
+    const curW=Math.max(0,Math.round(sp.weight??1000));
+    const n=el(`<div class="dlg" style="max-width:460px;border:1.5px solid #10B981;padding:18px">
+      <div class="row" style="align-items:center;margin-bottom:8px">
+        <span style="font-size:22px">📥</span>
+        <div class="grow">
+          <h3 style="margin:0">Load Spool — Enter Weight</h3>
+          <div class="sub">${sp.name} (${sp.type}) • Set filament weight on this spool</div>
+        </div>
+        <button class="x" id="lw-x">✕</button>
+      </div>
+      <div class="box col" style="gap:10px;margin:10px 0;padding:12px">
+        <div class="row" style="align-items:center;justify-content:center;gap:8px">
+          <button class="btn sm" data-ld="-50">-50g</button>
+          <button class="btn sm" data-ld="-10">-10g</button>
+          <input type="number" id="lw-val" min="0" max="5000" step="1" value="${curW}" style="width:105px;text-align:center;font-size:20px;font-weight:900;color:#34D399;padding:7px 8px;border-radius:9px;border:1.5px solid rgba(16,185,129,.55)">
+          <span style="font-weight:800;color:#94A3B8;font-size:15px">g</span>
+          <button class="btn sm" data-ld="10">+10g</button>
+          <button class="btn sm" data-ld="50">+50g</button>
+        </div>
+        <div class="row" style="justify-content:center;gap:6px;flex-wrap:wrap">
+          ${[[1000,'Full 1kg'],[750,'750g'],[500,'500g'],[250,'250g']].map(([w,l])=>`<button class="btn sm" data-lp="${w}">${l}</button>`).join('')}
+        </div>
+        <div id="lw-est" class="sub" style="text-align:center;font-size:12px"></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px">
+        <button class="btn" id="lw-c">Cancel</button>
+        <button class="btn green" id="lw-go" style="font-weight:900;padding:8px 18px">📥 Save Weight & Load</button>
+      </div>
+    </div>`);
+    const cl=modal(n);
+    const inp=$('#lw-val',n);
+    const updEst=()=>{
+      const g=Math.max(0,Number(inp.value)||0);
+      $('#lw-est',n).textContent=`≈ ${Math.round(gramsToMeters(g,sp.type))} meters of 1.75mm ${sp.type}`;
+    };
+    updEst();
+    setTimeout(()=>{inp.focus();inp.select();},30);
+    inp.oninput=updEst;
+    n.querySelectorAll('[data-ld]').forEach(b=>b.onclick=()=>{
+      inp.value=Math.max(0,Math.min(5000,Math.round((Number(inp.value)||0)+ +b.dataset.ld)));
+      updEst();
+    });
+    n.querySelectorAll('[data-lp]').forEach(b=>b.onclick=()=>{
+      inp.value=+b.dataset.lp;
+      updEst();
+    });
+    const goLoad=()=>{
+      const w=Math.max(0,Math.min(5000,Math.round(Number(inp.value)||0)));
+      sp.weight=w;
+      sp.cap=Math.max(w,sp.cap||1000);
+      save();
+      cl();
+      draw();
+      toast(`✓ Set ${sp.name} weight to ${w}g`);
+      filamentDialog('load',sp);
+    };
+    $('#lw-x',n).onclick=$('#lw-c',n).onclick=cl;
+    $('#lw-go',n).onclick=goLoad;
+    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();goLoad();}else if(e.key==='Escape')cl();};
+  }
+
+  function showUnloadRemainingPopup(sp){
+    const wCur=Math.max(0,Number(sp.weight??0));
+    const wCap=Math.max(100,Math.round(sp.cap||1000));
+    const wPct=Math.min(100,Math.round((wCur/wCap)*100));
+    const mLeft=Math.round(gramsToMeters(wCur,sp.type));
+    const wCol=wCur<100?'#EF4444':wCur<250?'#F59E0B':'#10B981';
+    const n=el(`<div class="dlg" style="max-width:440px;border:2px solid #00E5FF;text-align:center;padding:20px">
+      <div style="font-size:38px;line-height:1;margin-bottom:6px">📤</div>
+      <h3 style="margin:0 0 4px;color:#F8FAFC">Spool Unloaded — Remaining Filament</h3>
+      <div class="sub" style="margin-bottom:14px">${sp.name} • ${sp.type}</div>
+      <div class="box col" style="gap:8px;padding:16px;margin-bottom:14px;background:rgba(7,11,20,.85);border-color:${wCol}">
+        <div style="font-size:11px;font-weight:800;letter-spacing:.7px;color:#94A3B8">REMAINING ON SPOOL</div>
+        <div class="mono" style="font-size:36px;font-weight:900;color:${wCol};line-height:1.1">${wCur.toFixed(1)} g</div>
+        <div style="font-size:13px;font-weight:700;color:#CBD5E1">~${mLeft} meters remaining (${wPct}% of ${wCap}g)</div>
+        <div class="bar" style="height:8px;margin-top:4px"><i style="width:${wPct}%;background:${wCol}"></i></div>
+      </div>
+      <div class="sub" style="font-size:12px;margin-bottom:16px">Note this weight on your spool label for reference next time you load it.</div>
+      <button class="btn pri" id="ur-ok" style="width:100%;min-height:44px;font-size:14px;font-weight:900">✓ Confirm & Close</button>
+    </div>`);
+    const cl=modal(n);
+    $('#ur-ok',n).onclick=()=>{cl();draw();};
+  }
+
+  function updateWeightUI(){
+    const sp=spools[slot];if(!sp)return;
+    const wCur=Math.max(0,Math.round(sp.weight??1000)),wCap=Math.max(100,Math.round(sp.cap||1000));
+    const wPct=Math.min(100,Math.round((wCur/wCap)*100));
+    const metersLeft=Math.round(gramsToMeters(wCur,sp.type));
+    const wCol=wCur<100?'#EF4444':wCur<250?'#F59E0B':'#10B981';
+    const lbl=$('#sw-lbl',root);if(lbl){lbl.textContent=`${wCur}g / ${wCap}g (~${metersLeft}m • ${wPct}%)`;lbl.style.color=wCol;}
+    const bar=$('#sw-bar',root);if(bar){bar.style.width=wPct+'%';bar.style.background=wCol;}
+  }
+
   MR.on('status',s=>{
     const ps=s.print_stats||{};
-    const filMm=ps.filament_used||0;
-    if(ps.state==='printing'){
-      if(lastFilMm!==null&&filMm>lastFilMm){
-        const dMm=filMm-lastFilMm;
-        const dGrams=dMm*0.00298;
-        const sp=spools[slot];
-        if(sp){
+    const st=ps.state||'';
+    const filMm=Number(ps.filament_used||0);
+    const sp=spools[slot];
+
+    if(lastFilMm!==null&&filMm<lastFilMm){
+      // New print started — reset counter
+      lastFilMm=0;
+      sessionDeductedG=0;
+    }
+
+    if(st==='printing'||st==='paused'){
+      if(lastFilMm===null){
+        lastFilMm=filMm;
+        sessionDeductedG=0;
+      }else if(filMm>lastFilMm&&sp){
+        const dGrams=mmToGrams(filMm-lastFilMm,sp.type);
+        sp.weight=Math.max(0,(sp.weight??1000)-dGrams);
+        sessionDeductedG+=dGrams;
+        save();
+        updateWeightUI();
+        lastFilMm=filMm;
+      }
+    }else if(st==='complete'||st==='cancelled'||st==='error'){
+      if(lastPrintState==='printing'||lastPrintState==='paused'){
+        if(lastFilMm!==null&&filMm>lastFilMm&&sp){
+          const dGrams=mmToGrams(filMm-lastFilMm,sp.type);
           sp.weight=Math.max(0,(sp.weight??1000)-dGrams);
+          sessionDeductedG+=dGrams;
           save();
+          updateWeightUI();
+        }
+        if(sessionDeductedG>=0.05&&sp){
+          const why=st==='complete'?'Print complete':st==='cancelled'?'Print cancelled':'Print stopped';
+          toast(`🧵 ${why}: deducted ${sessionDeductedG.toFixed(1)}g from ${sp.name} (${Math.max(0,sp.weight).toFixed(1)}g left)`,4500);
         }
       }
-      lastFilMm=filMm;
-    }else if(ps.state==='standby'||ps.state==='complete'||ps.state==='cancelled'){
       lastFilMm=null;
+      sessionDeductedG=0;
+    }else if(st==='standby'){
+      lastFilMm=null;
+      sessionDeductedG=0;
     }
+    lastPrintState=st;
     const b=$('#slive');if(!b)return;const e=s.extruder||{},c=e.temperature||0,t=e.target||0;
     const curSp=spools[slot]||{nozzle:210};
     const snl=$('#snoz-live',root);if(snl)snl.textContent=c>0?`${c.toFixed(1)} / ${curSp.nozzle} °C`:`${curSp.nozzle} °C`;
@@ -199,9 +335,9 @@ App.pages.spool=(()=>{
   MR.on('config',draw);
   return{show:draw};
 })();
-function filamentDialog(mode,sp){
+function filamentDialog(mode,sp,onDoneCb){
   const a=Anim.extruder({mode,color:sp.color});
-  let target=sp.nozzle,sent=false,cancelled=false,bypassSensor=false,pushModalClose=null;
+  let target=sp.nozzle,sent=false,cancelled=false,bypassSensor=false,pushModalClose=null,doneNotified=false;
   const sensorName=Object.keys(MR.config).concat(MR.objects).find(k=>/^filament_(switch|motion)_sensor\s+/.test(k));
   const ld=mode==='load';
   const root=el(`<div></div>`);
@@ -294,7 +430,14 @@ function filamentDialog(mode,sp){
   MR.setTemp('extruder',target);const iv=setInterval(tick,250);tick();
   root.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{const l=+b.dataset.e;a.set({stage:l>0?'extruding':'pulling'});MR.extrude(l,l>0?5:10).then(ok=>{a.set({stage:'done'});$('#fin',root).textContent=ok?`✔ ${l>0?'Extrude':'Retract'} ${l}mm complete`:'⚠ Failed (check temperature)'})});
   $('#fcan',root).onclick=()=>{cancelled=true;closePushModal();MR.setTemp('extruder',0);MR.setTemp('heater_bed',0);a.set({stage:'cancelled'});$('#fst',root).textContent='OPERATION CANCELLED';setTimeout(closeSub,700)};
-  $('#fact',root).onclick=()=>{closePushModal();closeSub()};
+  $('#fact',root).onclick=()=>{
+    closePushModal();
+    closeSub();
+    if(!cancelled&&!doneNotified&&typeof onDoneCb==='function'){
+      doneNotified=true;
+      setTimeout(()=>onDoneCb(),80);
+    }
+  };
 }
 /* ---- Power ---- */
 App.pages.power=(()=>{
