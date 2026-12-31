@@ -234,7 +234,10 @@ App.pages.spool=(()=>{
             <button class="btn green grow" id="sload" style="min-height:42px">📥 Load (${sp.nozzle}°C)</button>
             <button class="btn slate grow" id="sunl" style="min-height:42px">📤 Unload (${sp.nozzle}°C)</button>
           </div>
-          <button class="btn orange" id="sheat" style="min-height:38px">🔥 Preheat Nozzle to ${sp.nozzle}°C</button>
+          <div class="row" style="gap:8px">
+            <button class="btn orange grow" id="sheat" style="min-height:38px">🔥 Preheat (${sp.nozzle}°C)</button>
+            <button class="btn grow" id="sadjw" style="min-height:38px;border-color:rgba(16,185,129,.55);color:#6EE7B7;font-weight:800">⚖ Adjust Roll Weight</button>
+          </div>
         </div>
         <div class="card col" style="gap:8px;padding:12px">
           <div class="row" style="align-items:center;justify-content:space-between">
@@ -257,21 +260,22 @@ App.pages.spool=(()=>{
     const man=l=>{const cur=stat().extruder?.temperature||0;if(cur<170){MR.setTemp('extruder',sp.nozzle);$('#sstat').textContent='🔥 Heating nozzle first…'}
       MR.extrude(l,l>0?5:10).then(ok=>$('#sstat').textContent=ok?`✓ ${l>0?'Extrude':'Retract'} ${l}mm complete`:'⚠ Rejected (nozzle too cold?)')};
     $('#sext').onclick=()=>man(dist);$('#sret').onclick=()=>man(-dist);
-    $('#sload').onclick=()=>promptLoadSpoolWeight(sp);
+    $('#sadjw').onclick=()=>promptSpoolWeight(sp,false);
+    $('#sload').onclick=()=>promptSpoolWeight(sp,true);
     $('#sunl').onclick=()=>filamentDialog('unload',sp,async()=>{
       await syncAndReconcile(false);
       showUnloadRemainingPopup(spools[slot]||sp);
     });
   }
 
-  function promptLoadSpoolWeight(sp){
+  function promptSpoolWeight(sp,startLoadAfter=true){
     const curW=Math.max(0,Math.round(sp.weight??1000));
     const n=el(`<div class="dlg" style="max-width:460px;border:1.5px solid #10B981;padding:18px">
       <div class="row" style="align-items:center;margin-bottom:8px">
-        <span style="font-size:22px">📥</span>
+        <span style="font-size:22px">${startLoadAfter?'📥':'⚖'}</span>
         <div class="grow">
-          <h3 style="margin:0">Load Spool — Enter Weight</h3>
-          <div class="sub">${sp.name} (${sp.type}) • Set filament weight on this spool</div>
+          <h3 style="margin:0">${startLoadAfter?'Load Spool — Enter Weight':'Adjust Roll Weight'}</h3>
+          <div class="sub">${sp.name} (${sp.type}) • Set current remaining filament weight</div>
         </div>
         <button class="x" id="lw-x">✕</button>
       </div>
@@ -291,7 +295,7 @@ App.pages.spool=(()=>{
       </div>
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px">
         <button class="btn" id="lw-c">Cancel</button>
-        <button class="btn green" id="lw-go" style="font-weight:900;padding:8px 18px">📥 Save Weight & Load</button>
+        <button class="btn green" id="lw-go" style="font-weight:900;padding:8px 18px">${startLoadAfter?'📥 Save Weight & Load':'✓ Save Weight'}</button>
       </div>
     </div>`);
     const cl=modal(n);
@@ -311,21 +315,21 @@ App.pages.spool=(()=>{
       inp.value=+b.dataset.lp;
       updEst();
     });
-    const goLoad=()=>{
+    const goSave=()=>{
       const w=Math.max(0,Math.min(5000,Math.round(Number(inp.value)||0)));
       sp.weight=w;
-      sp.loaded_weight=w;
+      if(startLoadAfter)sp.loaded_weight=w;
       sp.cap=Math.max(w,sp.cap||1000);
       lastSyncTs=Math.floor(Date.now()/1000);
       save();
       cl();
       draw();
       toast(`✓ Set ${sp.name} weight to ${w}g (synced to Moonraker)`);
-      filamentDialog('load',sp);
+      if(startLoadAfter)filamentDialog('load',sp);
     };
     $('#lw-x',n).onclick=$('#lw-c',n).onclick=cl;
-    $('#lw-go',n).onclick=goLoad;
-    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();goLoad();}else if(e.key==='Escape')cl();};
+    $('#lw-go',n).onclick=goSave;
+    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();goSave();}else if(e.key==='Escape')cl();};
   }
 
   function showUnloadRemainingPopup(sp){
