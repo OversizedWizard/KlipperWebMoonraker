@@ -6,10 +6,96 @@ const gramsToMeters=(g,type)=>{const d=FIL_DENSITY[type]||1.24;return g/(2.4053*
 const PALETTE=[['#EF4444','Red'],['#F97316','Orange'],['#F59E0B','Amber'],['#EAB308','Yellow'],['#10B981','Green'],['#06B6D4','Cyan'],['#3B82F6','Blue'],['#8B5CF6','Purple'],['#EC4899','Pink'],['#FFFFFF','White'],['#94A3B8','Silver/Grey'],['#1E293B','Black'],['#78350F','Brown'],['#14B8A6','Teal'],['#6366F1','Indigo'],['#84CC16','Lime']];
 const DEF_SPOOLS={1:{name:'Spool 1',type:'PLA',color:'#3B82F6',nozzle:210,bed:60,weight:1000,cap:1000},2:{name:'Spool 2',type:'PETG',color:'#10B981',nozzle:240,bed:75,weight:1000,cap:1000},3:{name:'Spool 3',type:'ABS',color:'#EF4444',nozzle:250,bed:100,weight:1000,cap:1000},4:{name:'Spool 4',type:'TPU',color:'#F59E0B',nozzle:220,bed:50,weight:1000,cap:1000}};
 App.pages.spool=(()=>{
-  const root=$('#p-spool');let spools=Object.assign({},DEF_SPOOLS,JSON.parse(localStorage.getItem('spools')||'{}'));let slot=1,dist=10,lastFilMm=null,lastPrintState='',sessionDeductedG=0;
-  Object.keys(spools).forEach(k=>{if(spools[k].weight===undefined)spools[k].weight=1000;if(!spools[k].cap)spools[k].cap=1000;});
-  const save=()=>localStorage.setItem('spools',JSON.stringify(spools));
+  const root=$('#p-spool');
+  let spools=Object.assign({},DEF_SPOOLS,JSON.parse(localStorage.getItem('spools')||'{}'));
+  let slot=1,dist=10,lastPrintState='',liveFilMm=0;
+  let deductedJobs=[];
+  let lastSyncTs=Math.floor(Date.now()/1000);
+  let syncing=false;
+  const normalizeSpools=obj=>{
+    [1,2,3,4].forEach(i=>{
+      const raw=obj[i]||obj[String(i)]||obj['spool_'+i]||DEF_SPOOLS[i];
+      spools[i]={
+        name:raw.name||`Spool ${i}`,
+        type:raw.type||DEF_SPOOLS[i].type,
+        color:raw.color||DEF_SPOOLS[i].color,
+        nozzle:Number(raw.nozzle??raw.nozzle_temp??DEF_SPOOLS[i].nozzle),
+        bed:Number(raw.bed??raw.bed_temp??DEF_SPOOLS[i].bed),
+        weight:Math.max(0,Number(raw.weight??raw.weight_g??1000)),
+        cap:Math.max(100,Number(raw.cap??raw.capacity_g??1000)),
+        loaded_weight:Number(raw.loaded_weight??raw.weight??raw.weight_g??1000)
+      };
+    });
+  };
+  normalizeSpools(spools);
+  const saveLocal=()=>localStorage.setItem('spools',JSON.stringify(spools));
+  const saveToMoonraker=async()=>{
+    saveLocal();
+    if(!MR.connected)return;
+    const payload={
+      active_slot:slot,
+      spools,
+      deducted_jobs:deductedJobs.slice(-120),
+      last_sync_ts:lastSyncTs,
+      updated_at:Date.now()/1000
+    };
+    try{await MR.setDbItem('klipper_spools','state',payload);}catch(e){}
+  };
+  const save=()=>{saveLocal();saveToMoonraker();};
   App.getActiveSpool=()=>spools[slot]||spools[1];
+
+  async function syncAndReconcile(showToastOnDeduct=false){
+    if(syncing||!MR.connected)return;
+    syncing=true;
+    try{
+      const db=await MR.getDbItem('klipper_spools','state');
+      if(db&&db.spools){
+        normalizeSpools(db.spools);
+        if(db.active_slot&&spools[db.active_slot])slot=+db.active_slot;
+        if(Array.isArray(db.deducted_jobs))deductedJobs=[...new Set(db.deducted_jobs)];
+        if(typeof db.last_sync_ts==='number')lastSyncTs=db.last_sync_ts;
+        saveLocal();
+      }else{
+        // First time initializing Moonraker DB — seed with current state and current timestamp
+        lastSyncTs=Math.floor(Date.now()/1000);
+        await saveToMoonraker();
+      }
+
+      // Reconcile any finished / cancelled jobs from Moonraker Print History
+      const hist=await MR.getHistory(25).catch(()=>null);
+      const jobs=hist?.jobs||[];
+      const seen=new Set(deductedJobs);
+      let totalDeducted=0,count=0;
+      const sp=spools[slot];
+
+      for(const j of jobs){
+        const jid=String(j.job_id||'');
+        if(!jid||seen.has(jid))continue;
+        const jst=String(j.status||'').toLowerCase();
+        if(jst==='in_progress')continue;
+        const endTs=Number(j.end_time||j.start_time||0);
+        if(endTs<lastSyncTs)continue;
+        const usedMm=Number(j.filament_used||0);
+        seen.add(jid);
+        deductedJobs.push(jid);
+        if(usedMm>0&&sp){
+          const g=mmToGrams(usedMm,sp.type);
+          sp.weight=Math.max(0,Math.round((sp.weight-g)*10)/10);
+          totalDeducted+=g;
+          count++;
+        }
+      }
+
+      if(count>0){
+        await saveToMoonraker();
+        if(showToastOnDeduct&&sp){
+          toast(`🧵 Deducted ${totalDeducted.toFixed(1)}g from ${sp.name} (${sp.weight.toFixed(1)}g left)`,4500);
+        }
+      }
+      updateWeightUI();
+    }catch(e){}
+    finally{syncing=false;}
+  }
   const hasAms=()=>Object.keys(MR.config).some(k=>/mmu|ercf|tradrack|happy_hare|bambu_ams|anycubic_ace/i.test(k)||(/^extruder\d/.test(k)));
   const spoolSvg=(color,type)=>`<svg viewBox="0 0 140 140" width="136" height="136" style="flex-shrink:0;filter:drop-shadow(0 4px 14px ${color}44)">
     <circle cx="70" cy="70" r="60" fill="#1E293B" stroke="rgba(148,163,184,0.55)" stroke-width="2.5"/>
@@ -172,7 +258,10 @@ App.pages.spool=(()=>{
       MR.extrude(l,l>0?5:10).then(ok=>$('#sstat').textContent=ok?`✓ ${l>0?'Extrude':'Retract'} ${l}mm complete`:'⚠ Rejected (nozzle too cold?)')};
     $('#sext').onclick=()=>man(dist);$('#sret').onclick=()=>man(-dist);
     $('#sload').onclick=()=>promptLoadSpoolWeight(sp);
-    $('#sunl').onclick=()=>filamentDialog('unload',sp,()=>showUnloadRemainingPopup(sp));
+    $('#sunl').onclick=()=>filamentDialog('unload',sp,async()=>{
+      await syncAndReconcile(false);
+      showUnloadRemainingPopup(spools[slot]||sp);
+    });
   }
 
   function promptLoadSpoolWeight(sp){
@@ -225,11 +314,13 @@ App.pages.spool=(()=>{
     const goLoad=()=>{
       const w=Math.max(0,Math.min(5000,Math.round(Number(inp.value)||0)));
       sp.weight=w;
+      sp.loaded_weight=w;
       sp.cap=Math.max(w,sp.cap||1000);
+      lastSyncTs=Math.floor(Date.now()/1000);
       save();
       cl();
       draw();
-      toast(`✓ Set ${sp.name} weight to ${w}g`);
+      toast(`✓ Set ${sp.name} weight to ${w}g (synced to Moonraker)`);
       filamentDialog('load',sp);
     };
     $('#lw-x',n).onclick=$('#lw-c',n).onclick=cl;
@@ -262,11 +353,13 @@ App.pages.spool=(()=>{
 
   function updateWeightUI(){
     const sp=spools[slot];if(!sp)return;
-    const wCur=Math.max(0,Math.round(sp.weight??1000)),wCap=Math.max(100,Math.round(sp.cap||1000));
+    const liveUsedG=liveFilMm>0?mmToGrams(liveFilMm,sp.type):0;
+    const effW=Math.max(0,(sp.weight??1000)-liveUsedG);
+    const wCur=Math.round(effW),wCap=Math.max(100,Math.round(sp.cap||1000));
     const wPct=Math.min(100,Math.round((wCur/wCap)*100));
-    const metersLeft=Math.round(gramsToMeters(wCur,sp.type));
+    const metersLeft=Math.round(gramsToMeters(effW,sp.type));
     const wCol=wCur<100?'#EF4444':wCur<250?'#F59E0B':'#10B981';
-    const lbl=$('#sw-lbl',root);if(lbl){lbl.textContent=`${wCur}g / ${wCap}g (~${metersLeft}m • ${wPct}%)`;lbl.style.color=wCol;}
+    const lbl=$('#sw-lbl',root);if(lbl){lbl.textContent=`${effW.toFixed(1)}g / ${wCap}g (~${metersLeft}m • ${wPct}%)`;lbl.style.color=wCol;}
     const bar=$('#sw-bar',root);if(bar){bar.style.width=wPct+'%';bar.style.background=wCol;}
   }
 
@@ -274,45 +367,18 @@ App.pages.spool=(()=>{
     const ps=s.print_stats||{};
     const st=ps.state||'';
     const filMm=Number(ps.filament_used||0);
-    const sp=spools[slot];
-
-    if(lastFilMm!==null&&filMm<lastFilMm){
-      // New print started — reset counter
-      lastFilMm=0;
-      sessionDeductedG=0;
-    }
 
     if(st==='printing'||st==='paused'){
-      if(lastFilMm===null){
-        lastFilMm=filMm;
-        sessionDeductedG=0;
-      }else if(filMm>lastFilMm&&sp){
-        const dGrams=mmToGrams(filMm-lastFilMm,sp.type);
-        sp.weight=Math.max(0,(sp.weight??1000)-dGrams);
-        sessionDeductedG+=dGrams;
-        save();
-        updateWeightUI();
-        lastFilMm=filMm;
-      }
+      liveFilMm=filMm;
+      updateWeightUI();
     }else if(st==='complete'||st==='cancelled'||st==='error'){
+      liveFilMm=0;
       if(lastPrintState==='printing'||lastPrintState==='paused'){
-        if(lastFilMm!==null&&filMm>lastFilMm&&sp){
-          const dGrams=mmToGrams(filMm-lastFilMm,sp.type);
-          sp.weight=Math.max(0,(sp.weight??1000)-dGrams);
-          sessionDeductedG+=dGrams;
-          save();
-          updateWeightUI();
-        }
-        if(sessionDeductedG>=0.05&&sp){
-          const why=st==='complete'?'Print complete':st==='cancelled'?'Print cancelled':'Print stopped';
-          toast(`🧵 ${why}: deducted ${sessionDeductedG.toFixed(1)}g from ${sp.name} (${Math.max(0,sp.weight).toFixed(1)}g left)`,4500);
-        }
+        // Give Moonraker 800ms to finalize the history record, then reconcile once by job_id
+        setTimeout(()=>syncAndReconcile(true),800);
       }
-      lastFilMm=null;
-      sessionDeductedG=0;
     }else if(st==='standby'){
-      lastFilMm=null;
-      sessionDeductedG=0;
+      liveFilMm=0;
     }
     lastPrintState=st;
     const b=$('#slive');if(!b)return;const e=s.extruder||{},c=e.temperature||0,t=e.target||0;
@@ -332,8 +398,9 @@ App.pages.spool=(()=>{
     if(c>=180){b.className='pill bad';b.textContent=`🔥 Nozzle: ${c.toFixed(1)}°C${t?' / '+Math.round(t)+'°C':''} (HOT)`}
     else if(t>0){b.className='pill';b.textContent=`🔥 Heating Nozzle: ${c.toFixed(1)}°C → ${Math.round(t)}°C`}
     else{b.className='pill info';b.textContent=`● Nozzle: ${c.toFixed(1)}°C (Idle)`}});
+  MR.on('connection',ok=>{if(ok)syncAndReconcile(true).then(draw);});
   MR.on('config',draw);
-  return{show:draw};
+  return{show:()=>{draw();syncAndReconcile(false).then(draw);}};
 })();
 function filamentDialog(mode,sp,onDoneCb){
   const a=Anim.extruder({mode,color:sp.color});

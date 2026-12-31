@@ -478,6 +478,17 @@ class MoonrakerClient{
     if(!this.connected||!this.base)await this.whenConnected(6000).catch(()=>{});
     return await this.post('/machine/update/client?name='+encodeURIComponent(name),null,120000);
   }
+  async getDbItem(namespace,key){
+    if(!this.connected||!this.base)await this.whenConnected(6000).catch(()=>{});
+    try{
+      const r=await this.get('/server/database/item?namespace='+encodeURIComponent(namespace)+'&key='+encodeURIComponent(key),8000);
+      return r&&'value' in r?r.value:null;
+    }catch(e){return null}
+  }
+  async setDbItem(namespace,key,value){
+    if(!this.connected||!this.base)await this.whenConnected(6000).catch(()=>{});
+    return await this.post('/server/database/item',{namespace,key,value},8000);
+  }
   restartMoonraker(){return this.post('/server/restart').catch(()=>false)}
   async gcodeStore(count=10){try{return (await this.get('/server/gcode_store?count='+count)).gcode_store}catch(e){return[]}}
   /* ---------- PRINT_START health check ---------- */
