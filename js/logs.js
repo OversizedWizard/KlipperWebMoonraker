@@ -127,6 +127,7 @@ App.pages.logs = (() => {
           <input id="logs-list-filter" placeholder="Filter log files…" autocomplete="off" spellcheck="false">
         </div>
         <button class="btn sm" id="logs-refresh-btn" title="Refresh log file list">⟳ Refresh</button>
+        <button class="btn sm danger" id="logs-clear-btn" title="Reset Klipper & Moonraker logs (and delete old archives)">🧹 Clear Logs</button>
       </div>
 
       <div class="logs-scroll-body">
@@ -593,11 +594,64 @@ App.pages.logs = (() => {
     updateTopBack();
   }
 
+  async function clearAndResetLogs(deleteArchives = true, silent = false) {
+    try {
+      await MR.rolloverLogs('klipper').catch(() => {});
+      await MR.rolloverLogs('moonraker').catch(() => {});
+      if (deleteArchives) {
+        const files = await MR.listLogs().catch(() => []);
+        const archives = (files || []).filter(f => {
+          const p = String(f.path || '');
+          return /^(klippy|moonraker)\.log\./i.test(p);
+        });
+        for (const a of archives) {
+          await MR.deleteLog(a.path).catch(() => {});
+        }
+      }
+      if (!silent) {
+        toast('✓ Klipper & Moonraker logs cleared!');
+        loadLogList();
+        if (currentFile && detailView.style.display !== 'none') {
+          fetchActiveLogContent(true);
+        }
+      }
+      return true;
+    } catch (e) {
+      if (!silent) toast('⚠ Clear logs failed: ' + (e.message || 'Server error'));
+      return false;
+    }
+  }
+
   // Event bindings
   $('#logs-refresh-btn', root).onclick = () => {
     loadLogList();
     toast('Refreshing log files…');
   };
+
+  $('#logs-clear-btn', root).onclick = () => {
+    confirmBox(
+      'Clear Klipper & Moonraker Logs?',
+      'This will reset klippy.log and moonraker.log to fresh empty logs and remove old archived rollover logs.',
+      '🧹 Clear Logs',
+      () => clearAndResetLogs(true, false),
+      true
+    );
+  };
+
+  // Auto-reset Klipper & Moonraker logs after a successful print completes
+  let lastLogPrintState = '';
+  let lastAutoRolloverTs = 0;
+  MR.on('status', s => {
+    const st = (s.print_stats || {}).state || '';
+    if (st === 'complete' && (lastLogPrintState === 'printing' || lastLogPrintState === 'paused')) {
+      const now = Date.now();
+      if (now - lastAutoRolloverTs > 20000) {
+        lastAutoRolloverTs = now;
+        setTimeout(() => clearAndResetLogs(false, true), 2500);
+      }
+    }
+    lastLogPrintState = st;
+  });
 
   listFilter.addEventListener('input', renderLogList);
 

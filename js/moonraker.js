@@ -270,6 +270,17 @@ class MoonrakerClient{
     const r=await this._fetch('/server/files/logs/'+clean.split('/').map(encodeURIComponent).join('/'),{},timeout);
     return r.text();
   }
+  async rolloverLogs(application=''){
+    if(!this.connected||!this.base)await this.whenConnected().catch(()=>{});
+    const body=application?{application}:{};
+    return await this.post('/server/logs/rollover',body,15000);
+  }
+  async deleteLog(filename){
+    if(!this.connected||!this.base)await this.whenConnected().catch(()=>{});
+    const clean=String(filename||'').replace(/^\/+/,'');
+    const r=await this._fetch('/server/files/logs/'+clean.split('/').map(encodeURIComponent).join('/'),{method:'DELETE'},8000);
+    return r.ok;
+  }
   async writeConfig(text,filename='printer.cfg'){
     if(!this.connected||!this.base)await this.whenConnected().catch(()=>{});
     const clean=String(filename||'printer.cfg').replace(/^\/+/,'');
